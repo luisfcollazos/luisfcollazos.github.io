@@ -552,7 +552,19 @@ def leer_escala(args):
     if not ref:
         raise SystemExit("--escala auto necesita --cls-data con un preproceso.json reciente (vuelve a generar los "
                          "recortes con 2_recortar_granos.py) o pasa el tamaño a mano: --escala 66")
-    print(f"Escala: los granos se llevan a un lado mediano de {ref:g} px, como en el entrenamiento")
+    cal = json.loads(f.read_text(encoding="utf-8")).get("calibracion_detector")
+    if cal:
+        from calibrar_escala import huella
+        h = huella(args.det)
+        if h["run"] == cal["run"] and h["bytes"] == cal["bytes"]:
+            ref *= cal["factor"]  # misma escala que al entrenar, aunque el detector dibuje cajas algo distintas
+            print(f"Escala calibrada para este detector (x{cal['factor']:.3f})")
+        else:
+            print(f"!! La calibración de escala es de otro detector ({cal['run']}): vuelve a ejecutar "
+                  "calibrar_escala.py con este detector. Se usa sin calibrar.")
+    else:
+        print("!! Escala sin calibrar para este detector: ejecuta calibrar_escala.py (ver su ayuda)")
+    print(f"Escala: los granos se llevan a un lado mediano de {ref:g} px (en cajas del detector)")
     return float(ref)
 
 

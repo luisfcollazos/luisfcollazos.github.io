@@ -99,6 +99,12 @@ Para entrenar con fotos de celular mezcladas con las de cámara, genera los reco
 `--degradar 2` (copias desenfocadas/comprimidas de cada recorte de train). Al evaluar y predecir usa
 también `--escala auto`; `4_dos_etapas.py` se detiene si no coincide con los recortes.
 
+Después de entrenar el detector (y cada vez que regeneres los recortes), calibra la escala:
+`python calibrar_escala.py --det det.pt --data data.yaml --cls-data dataset_cls`. Al entrenar, la escala
+de cada foto sale de las cajas etiquetadas; al predecir, de las del detector. Si el detector dibuja cajas
+algo más grandes, los granos se ven más pequeños que al entrenar (sanos pequeños -> malla). La
+calibración guarda esa diferencia en `preproceso.json` y `--escala auto` la compensa.
+
 ## Etiquetar imágenes nuevas con ayuda del modelo
 
 1. Sube las imágenes nuevas al **mismo proyecto** de Label Studio (Import).
