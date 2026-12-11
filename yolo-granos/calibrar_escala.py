@@ -65,7 +65,7 @@ def main():
         b = r.boxes.xyxy.cpu().numpy()
         lado_det = st.median(max(x2 - x1, y2 - y1) for x1, y1, x2, y2 in b)
         lado_et = st.median(max(w * W, h * H) for _, _, _, w, h in et)
-        ratios.append(lado_det / lado_et)
+        ratios.append(float(lado_det / lado_et))  # float de Python: numpy.float32 no se puede guardar en JSON
     if not ratios:
         raise SystemExit("Ninguna imagen con etiquetas y detecciones suficientes")
     ratios.sort()
