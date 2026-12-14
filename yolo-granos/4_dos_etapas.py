@@ -447,7 +447,7 @@ def fuente(tam):
         return ImageFont.load_default()
 
 
-def dibujar(im, preds, clases, tolerante, mostrar_confianza=False):
+def dibujar(im, preds, clases, tolerante, mostrar_confianza=False, calidad=None):
     """Foto con un color por clase, nombre sobre cada defecto y una leyenda con los conteos abajo.
     Los granos de la clase tolerante (sano) van con un recuadro fino gris, sin texto, para no tapar."""
     from collections import Counter
@@ -479,19 +479,73 @@ def dibujar(im, preds, clases, tolerante, mostrar_confianza=False):
     fl = fuente(int(tam * 1.1))
     alto_fila = int(tam * 1.8)
     por_fila = max(1, W // (tam * 14))
-    filas = (len(items) + por_fila - 1) // por_fila + 1
+    filas = (len(items) + por_fila - 1) // por_fila + 1 + (1 if calidad else 0)
     lienzo = Image.new("RGB", (W, H + filas * alto_fila + tam), (255, 255, 255))
     lienzo.paste(im, (0, 0))
     dl = ImageDraw.Draw(lienzo)
     defectos = total - cuenta[tolerante]
     dl.text((tam, H + tam // 2), f"{total} granos  |  defectos: {defectos} ({defectos / total:.1%})" if total
             else "sin granos", font=fl, fill=(0, 0, 0))
+    if calidad:
+        color_cal = {"OK": (0, 140, 0), "REVISAR": (200, 120, 0), "REPETIR": (200, 0, 0)}[calidad[0]]
+        texto = f"Calidad: {calidad[0]}" + (f" - {'; '.join(calidad[1])}" if calidad[1] else "")
+        import unicodedata  # la fuente por defecto no tiene tildes
+        texto = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+        dl.text((tam, H + tam // 2 + (filas - 1) * alto_fila), texto[:160], font=fl, fill=color_cal)
     for k, c in enumerate(items):
         x = tam + (k % por_fila) * (W // por_fila)
         y = H + tam // 2 + (k // por_fila + 1) * alto_fila
         dl.rectangle((x, y, x + tam, y + tam), fill=color[c], outline=(0, 0, 0))
         dl.text((x + tam * 1.5, y - 2), f"{c}: {cuenta[c]}", font=fl, fill=(0, 0, 0))
     return lienzo
+
+
+def calidad_foto(im, preds, escala, args):
+    """¿Sirve la foto para estimar defectos? Devuelve (veredicto, motivos, medidas).
+
+    Mide lo que más afecta al modelo en fotos de celular:
+      * brillo del fondo: una foto subexpuesta (papel gris) oscurece los granos y los sanos pasan por
+        Oscuro/vinagre, aunque se normalice con el fondo;
+      * nitidez de los granos (a la escala del entrenamiento): desenfoque, movimiento o compresión borran
+        detalles como el orificio de broca o el borde mordido;
+      * tamaño del grano: si la foto se tomó muy lejos hay que agrandarla mucho y pierde detalle;
+      * número de granos detectados.
+    Veredicto: OK, REVISAR (el resultado es menos fiable) o REPETIR (mejor tomar la foto de nuevo).
+    """
+    import cv2
+
+    a = np.asarray(im.convert("RGB"))
+    brillo = float(np.median(a[::8, ::8].reshape(-1, 3), axis=0).mean())
+    gris = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
+    nitidez, lados = [], []
+    for (x1, y1, x2, y2), _, _, _ in preds[:200]:
+        x1, y1, x2, y2 = (int(round(v)) for v in (x1, y1, x2, y2))
+        rec = gris[max(0, y1):y2, max(0, x1):x2]
+        if rec.size < 25:
+            continue
+        lados.append(max(x2 - x1, y2 - y1))
+        rec = cv2.resize(rec, (max(8, round(rec.shape[1] * escala)), max(8, round(rec.shape[0] * escala))))
+        nitidez.append(cv2.Laplacian(rec, cv2.CV_64F).var())
+    med = {"brillo_fondo": round(brillo), "nitidez": round(float(np.median(nitidez))) if nitidez else 0,
+           "lado_px": round(float(np.median(lados))) if lados else 0, "granos": len(preds)}
+
+    repetir, revisar = [], []
+    if med["granos"] < args.min_granos:
+        repetir.append(f"solo {med['granos']} granos detectados")
+    if brillo < args.brillo_min:
+        repetir.append(f"foto oscura (fondo {brillo:.0f}; sube la exposición hasta que el papel salga blanco)")
+    elif brillo < args.brillo_ok:
+        revisar.append(f"algo oscura (fondo {brillo:.0f}; ideal > {args.brillo_ok:.0f})")
+    if nitidez and med["nitidez"] < args.nitidez_min:
+        repetir.append(f"borrosa (nitidez {med['nitidez']}; apoya el celular y enfoca tocando los granos)")
+    elif nitidez and med["nitidez"] < args.nitidez_ok:
+        revisar.append(f"poco nítida (nitidez {med['nitidez']})")
+    if escala > 2.5:
+        repetir.append(f"granos muy pequeños en la foto ({med['lado_px']} px): acerca el celular")
+    elif escala > 1.6:
+        revisar.append(f"granos pequeños en la foto ({med['lado_px']} px): acerca el celular")
+    veredicto = "REPETIR" if repetir else "REVISAR" if revisar else "OK"
+    return veredicto, repetir + revisar, med
 
 
 def predecir(pipe, args):
@@ -508,14 +562,16 @@ def predecir(pipe, args):
         w.writerow(["imagen", "x1", "y1", "x2", "y2", "clase", "conf_clase", "conf_det"])
         for img_path in imagenes:
             im, preds = pipe(img_path, tau=float(str(args.ajuste_prior).split(",")[0]))
-            resumen.append((img_path.name, Counter(nombre for _, nombre, _, _ in preds)))
+            calidad = calidad_foto(im, preds, pipe.ultima_escala, args)
+            resumen.append((img_path.name, Counter(nombre for _, nombre, _, _ in preds), calidad))
             for caja, nombre, cc, cd in preds:
                 w.writerow([img_path.name, *(round(v, 1) for v in caja), nombre, round(cc, 4), round(cd, 4)])
             if args.guardar_imagenes:
-                dibujar(im, preds, clases, pipe.tolerante, args.mostrar_confianza).save(
+                dibujar(im, preds, clases, pipe.tolerante, args.mostrar_confianza, calidad).save(
                     out / f"{img_path.stem}.jpg", quality=92)
             print(f"{img_path.name}: {len(preds)} granos"
-                  + (f"  (escala x{pipe.ultima_escala:.2f})" if pipe.escala_ref else ""))
+                  + (f"  (escala x{pipe.ultima_escala:.2f})" if pipe.escala_ref else "")
+                  + f"  [{calidad[0]}]" + (f" {'; '.join(calidad[1])}" if calidad[1] else ""))
 
     # resumen por foto (formato para Excel en español: ';' y coma decimal)
     def fila(nombre, cuenta):
@@ -524,16 +580,25 @@ def predecir(pipe, args):
         pct = f"{100 * defectos / total:.1f}".replace(".", ",") if total else ""
         return [nombre, total] + [cuenta[c] for c in clases] + [defectos, pct]
 
-    total = sum((c for _, c in resumen), Counter())
+    # el total deja fuera las fotos a repetir: su resultado no es fiable
+    validas = [r for r in resumen if r[2][0] != "REPETIR"]
+    total = sum((c for _, c, _ in validas), Counter())
     with open(out / "resumen_por_imagen.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
-        w.writerow(["imagen", "granos"] + clases + ["defectos", "% defectos"])
-        for nombre, cuenta in resumen:
-            w.writerow(fila(nombre, cuenta))
-        w.writerow(fila("TOTAL", total))
+        w.writerow(["imagen", "granos"] + clases + ["defectos", "% defectos", "calidad", "motivo",
+                                                     "brillo_fondo", "nitidez", "lado_px"])
+        for nombre, cuenta, (veredicto, motivos, med) in resumen:
+            w.writerow(fila(nombre, cuenta) + [veredicto, "; ".join(motivos), med["brillo_fondo"], med["nitidez"],
+                                               med["lado_px"]])
+        w.writerow(fila(f"TOTAL ({len(validas)} fotos, sin las de REPETIR)", total))
 
     n = sum(total.values())
-    print(f"\nTotal: {len(resumen)} imágenes, {n} granos")
+    malas = [r[0] for r in resumen if r[2][0] == "REPETIR"]
+    revisar = sum(1 for r in resumen if r[2][0] == "REVISAR")
+    print(f"\nCalidad: {len(resumen) - len(malas) - revisar} OK, {revisar} REVISAR, {len(malas)} REPETIR")
+    if malas:
+        print("  Fuera del total (tómalas de nuevo): " + ", ".join(malas))
+    print(f"\nTotal: {len(validas)} imágenes, {n} granos")
     for c in clases:
         if total[c]:
             print(f"  {c:<14}{total[c]:>7}  {total[c] / n:6.1%}")
@@ -621,6 +686,11 @@ def main():
     ap.add_argument("--source", help="(predecir) imagen o carpeta")
     ap.add_argument("--guardar-imagenes", action="store_true",
                     help="(predecir) guarda cada foto con un color por clase y una leyenda con los conteos")
+    ap.add_argument("--brillo-min", type=float, default=195, help="(predecir) fondo más oscuro que esto: REPETIR")
+    ap.add_argument("--brillo-ok", type=float, default=215, help="(predecir) fondo más oscuro que esto: REVISAR")
+    ap.add_argument("--nitidez-min", type=float, default=100, help="(predecir) nitidez menor: REPETIR")
+    ap.add_argument("--nitidez-ok", type=float, default=170, help="(predecir) nitidez menor: REVISAR")
+    ap.add_argument("--min-granos", type=int, default=10, help="(predecir) menos granos detectados: REPETIR")
     ap.add_argument("--mostrar-confianza", action="store_true", help="añade la confianza al nombre de cada defecto")
     ap.add_argument("--out", default="resultados_dos_etapas")
     args = ap.parse_args()

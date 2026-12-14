@@ -105,6 +105,15 @@ de cada foto sale de las cajas etiquetadas; al predecir, de las del detector. Si
 algo más grandes, los granos se ven más pequeños que al entrenar (sanos pequeños -> malla). La
 calibración guarda esa diferencia en `preproceso.json` y `--escala auto` la compensa.
 
+## Control de calidad de cada foto
+
+`4_dos_etapas.py predecir` califica cada foto antes de contar sus defectos: **OK**, **REVISAR** (resultado
+menos fiable) o **REPETIR** (mejor tomarla de nuevo), según el brillo del fondo (foto subexpuesta), la
+nitidez de los granos, su tamaño en la foto y cuántos se detectaron. El veredicto y el motivo aparecen en
+la terminal, en `resumen_por_imagen.csv` y en la leyenda de cada imagen; la fila TOTAL deja fuera las
+fotos a REPETIR. Los límites se ajustan con `--brillo-min/--brillo-ok`, `--nitidez-min/--nitidez-ok` y
+`--min-granos`.
+
 ## Etiquetar imágenes nuevas con ayuda del modelo
 
 1. Sube las imágenes nuevas al **mismo proyecto** de Label Studio (Import).
